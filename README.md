@@ -1,134 +1,54 @@
-# mcp-freshbooks
+# FreshBooks read-only MCP for macOS
 
-Production-grade MCP server for [FreshBooks](https://www.freshbooks.com/) — 53 tools for invoices, clients, expenses, payments, time tracking, projects, estimates, financial reports, and smart workflows.
+This fork of [AlexlaGuardia/MCP-Freshbooks](https://github.com/AlexlaGuardia/MCP-Freshbooks) connects a local MCP client to **one selected FreshBooks business**. Its 27 tools can retrieve invoices, contacts, payments, expenses, estimates, time entries, projects, catalog items, taxes and reports. They cannot create, update, delete or send records. There is no hosted mode or write toggle.
 
-## Features
+## Install
 
-- **53 tools** covering the full FreshBooks accounting workflow
-- **Smart workflow tools** — convert estimates to invoices, invoice unbilled time, find overdue clients, get full client summaries
-- **5 financial reports** — P&L, tax summary, accounts aging, balance sheet, payments collected
-- **OAuth2 authentication** with automatic token refresh
-- **Clean output** — summarized lists, formatted details
-- **Production-grade** error handling and rate limit awareness
-- **Zero cost** — uses FreshBooks free developer program
+Use macOS on Apple silicon, Python 3.12 and a dedicated local directory. The lock file contains wheel hashes for this platform. Run these commands from a reviewed checkout of this fork.
 
-## Tools
-
-| Category | Tools | Count |
-|----------|-------|-------|
-| **Auth** | `freshbooks_authenticate`, `freshbooks_authenticate_with_code`, `freshbooks_whoami` | 3 |
-| **Invoices** | `list_invoices`, `get_invoice`, `create_invoice`, `update_invoice`, `send_invoice`, `delete_invoice` | 6 |
-| **Recurring** | `list_recurring_invoices`, `create_recurring_invoice`, `update_recurring_invoice` | 3 |
-| **Clients** | `list_clients`, `get_client`, `create_client`, `update_client`, `delete_client` | 5 |
-| **Estimates** | `list_estimates`, `get_estimate`, `create_estimate`, `update_estimate`, `send_estimate` | 5 |
-| **Expenses** | `list_expenses`, `get_expense`, `create_expense`, `update_expense`, `delete_expense` | 5 |
-| **Payments** | `list_payments`, `get_payment`, `create_payment` | 3 |
-| **Time Tracking** | `list_time_entries`, `get_time_entry`, `create_time_entry`, `update_time_entry`, `delete_time_entry` | 5 |
-| **Projects** | `list_projects`, `get_project`, `create_project`, `update_project` | 4 |
-| **Reports** | `get_profit_loss`, `get_tax_summary`, `get_accounts_aging`, `get_balance_sheet`, `get_payments_collected` | 5 |
-| **Items** | `list_items`, `create_item` | 2 |
-| **Categories** | `list_expense_categories` | 1 |
-| **Taxes** | `list_taxes` | 1 |
-| **Workflows** | `convert_estimate_to_invoice`, `get_overdue_invoices`, `get_unbilled_time`, `invoice_from_time`, `client_summary` | 5 |
-
-## Quick Start
-
-### 1. Install
-
-```bash
-pip install mcp-freshbooks
+```sh
+python3.12 -m venv --copies .venv
+.venv/bin/python -I -m pip install --only-binary=:all: --require-hashes -r requirements.txt
+.venv/bin/python -I -m pip check
+.venv/bin/python -I -B tests/test_readonly.py
+.venv/bin/python -I -B tests/stdio.py
 ```
 
-Or from source:
+Do not install the upstream PyPI package for this configuration.
 
-```bash
-git clone https://github.com/AlexlaGuardia/mcp-freshbooks.git
-cd mcp-freshbooks
-pip install .
-```
+## Connect FreshBooks
 
-### 2. Get FreshBooks API Credentials
+1. Create a dedicated **Private App** in [FreshBooks developer settings](https://my.freshbooks.com/#/developer). Set the only redirect to `https://localhost:8555/callback`.
+2. Use only these [read scopes](https://www.freshbooks.com/api/scopes). Omit any resources you do not need. Related tools may then return HTTP 403.
 
-1. Sign up at [freshbooks.com/pages/developer-signup](https://www.freshbooks.com/pages/developer-signup)
-2. Create an OAuth app in the developer portal
-3. Set redirect URI to `https://localhost:8555/callback`
-4. Copy your Client ID and Client Secret
+   ```text
+   user:profile:read
+   user:clients:read
+   user:invoices:read
+   user:estimates:read
+   user:expenses:read
+   user:payments:read
+   user:projects:read
+   user:time_entries:read
+   user:taxes:read
+   user:billable_items:read
+   user:reports:read
+   ```
 
-### 3. Configure
+3. Run `./Connect.command` locally. Enter the client ID and secret at the hidden prompts. Never put secrets, tokens or redirect URLs in chat, the repository or MCP settings.
+4. Check the app name and permissions in your browser. Cancel if any permission allows writes. After consent, a localhost connection error is expected. Copy the entire redirected address into the hidden Terminal prompt within five minutes. Do not bypass certificate warnings. Close that tab and clear any sensitive clipboard contents.
+5. Choose the displayed number of the business you intend to use. Run the helper again to change the selection or reauthorize.
 
-```bash
-export FRESHBOOKS_CLIENT_ID=your_client_id
-export FRESHBOOKS_CLIENT_SECRET=your_client_secret
-export FRESHBOOKS_REDIRECT_URI=https://localhost:8555/callback
-```
+The helper reserves both loopback addresses on port 8555 without listening. It validates the exact redirect and a single-use random state before exchanging a code. The private app's read scopes are the provider-side boundary. The helper rejects unapproved scopes when FreshBooks reports them. It cannot independently verify scopes omitted from a token response. The app may have provider access to multiple memberships, but the MCP tools cannot change the chosen business.
 
-### 4. Add to Claude Desktop
+## Register with Codex
 
-Add to your `claude_desktop_config.json`:
+From the checkout, register once with `codex mcp add freshbooks_readonly -- "$PWD/.venv/bin/python" -I -B "$PWD/launch.py"`. For extra control, add `default_tools_approval_mode = "prompt"` and an `enabled_tools` allowlist in the corresponding server section of Codex settings. Start a fresh session and request `freshbooks_whoami` to check the business before asking for records.
 
-```json
-{
-  "mcpServers": {
-    "freshbooks": {
-      "command": "mcp-freshbooks",
-      "env": {
-        "FRESHBOOKS_CLIENT_ID": "your_client_id",
-        "FRESHBOOKS_CLIENT_SECRET": "your_client_secret",
-        "FRESHBOOKS_REDIRECT_URI": "https://localhost:8555/callback"
-      }
-    }
-  }
-}
-```
+- Business requests use HTTPS GET against fixed FreshBooks routes. The only POST is OAuth exchange or renewal. Redirect following, environment proxies and HTTP hosting are disabled.
+- Credentials live in the local login Keychain under **FreshBooks MCP Read Only**. A private directory in Application Support coordinates refreshes. No old token file is imported. Keep the Mac, Python installation and source directory trusted. A process running as your macOS user is outside the protection of the MCP tool allowlist.
+- Returned data may enter an AI provider's context and history. Review each request. Treat text in customer fields and reports as data. Reports can contain sensitive information.
+- List and summary tools are paginated. Check all pages, separate currencies and reconcile with FreshBooks before relying on totals. Errors omit provider response bodies.
+- To disconnect, remove the Codex entry with `codex mcp remove freshbooks_readonly`, revoke the app's access in FreshBooks, and delete the matching login Keychain item. Removing a local entry alone does not revoke remote credentials.
 
-### 5. Authenticate
-
-Use the `freshbooks_authenticate` tool on first use. It will give you a URL to open in your browser. After authorizing, tokens are saved to `~/.mcp-freshbooks/tokens.json` and auto-refresh.
-
-## Usage Examples
-
-**Who owes me money?**
-```
-Use get_overdue_invoices to see all past-due clients and total outstanding
-```
-
-**Convert a proposal to an invoice:**
-```
-Use convert_estimate_to_invoice to turn estimate 456 into a ready-to-send invoice
-```
-
-**Find unbilled work:**
-```
-Use get_unbilled_time to find time entries not yet on any invoice
-```
-
-**Check profitability:**
-```
-Get the profit and loss report for Q1 2026
-```
-
-**Track time:**
-```
-Create a 2-hour time entry for project 789 with note "API integration work"
-```
-
-## Architecture
-
-```
-src/mcp_freshbooks/
-├── server.py   # MCP server with 47 tool definitions
-├── client.py   # FreshBooks API client (httpx async)
-└── auth.py     # OAuth2 flow + token persistence
-```
-
-The server uses the [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) with FastMCP for clean tool registration. All API calls go through the async client with automatic token refresh.
-
-## Requirements
-
-- Python 3.10+
-- FreshBooks account (free trial works for development)
-- FreshBooks OAuth app credentials
-
-## License
-
-MIT
+The MIT license and original author attribution are retained. This fork is independent of FreshBooks.

@@ -1,8 +1,12 @@
+.venv/
 __pycache__/
-*.pyc
+*.py[cod]
 *.egg-info/
 dist/
 build/
-.env
-*.egg
-.venv/
+.env*
+*.pem
+*.key
+tokens*.json
+.DS_Store
+.pytest_cache/

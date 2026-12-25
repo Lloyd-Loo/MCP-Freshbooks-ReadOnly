@@ -1,202 +1,81 @@
-"""FreshBooks API client with auto-refresh and error handling."""
-
-from typing import Any
+"""FreshBooks GET client. No tool can pass a URL, path, method or business ID."""
+import json
+import re
+from uuid import UUID
 
 import httpx
 
-from .auth import get_config, get_valid_token, get_identity
+from .auth import ORIGIN, businesses, session
 
-ACCOUNTING_BASE = "https://api.freshbooks.com/accounting/account"
-PROJECTS_BASE = "https://api.freshbooks.com/projects/business"
-
-_identity_cache: dict | None = None
-
-
-async def _get_headers() -> dict:
-    config = get_config()
-    token = get_valid_token(config)
-    return {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-    }
-
-
-async def get_ids() -> tuple[str, str]:
-    """Get (account_id, business_id), cached after first call."""
-    global _identity_cache
-    if _identity_cache is None:
-        config = get_config()
-        token = get_valid_token(config)
-        _identity_cache = get_identity(token)
-    return _identity_cache["account_id"], _identity_cache["business_id"]
+ACCOUNTING = {
+    "invoices": "invoices/invoices",
+    "invoice_profiles": "invoice_profiles/invoice_profiles",
+    "clients": "users/clients",
+    "expenses": "expenses/expenses",
+    "payments": "payments/payments",
+    "estimates": "estimates/estimates",
+    "items": "items/items",
+    "categories": "expenses/categories",
+    "taxes": "taxes/taxes",
+}
+ACCOUNT_REPORTS = {"taxsummary", "accounts_aging", "payments_collected"}
+BUSINESS_REPORTS = {"profit_and_loss", "balance_sheet"}
+FILTERS = {
+    "page", "per_page", "search[display_status]", "search[customerid]",
+    "search[organization_like]", "search[clientid]", "include[]",
+    "start_date", "end_date", "date1", "date2", "use_ledger_entries",
+    "client_id", "project_id", "billable", "billed",
+}
 
 
-async def whoami() -> dict:
-    """Get current user identity."""
-    global _identity_cache
-    config = get_config()
-    token = get_valid_token(config)
-    _identity_cache = get_identity(token)
-    return _identity_cache
+def route(biz, resource, item_id=None):
+    account, business = str(biz["account_id"]), str(biz["id"])
+    if not (re.fullmatch(r"[A-Za-z0-9_-]{1,80}", account)
+            and re.fullmatch(r"[1-9][0-9]{0,18}", business)):
+        raise ValueError
+    if item_id is not None and (type(item_id) is not int or not 0 < item_id < 2**63):
+        raise ValueError
+    suffix = "" if item_id is None else f"/{item_id}"
+    base = f"/accounting/account/{account}/"
+    if resource in ACCOUNTING:
+        return base + ACCOUNTING[resource] + suffix
+    if resource == "projects":
+        return f"/projects/business/{business}/" + ("projects" if not suffix else "project" + suffix)
+    if resource == "time_entries":
+        return f"/timetracking/business/{business}/time_entries" + suffix
+    if suffix:
+        raise ValueError
+    if resource == "me":
+        return "/auth/api/v1/users/me"
+    if resource in ACCOUNT_REPORTS:
+        return base + "reports/accounting/" + resource
+    if resource in BUSINESS_REPORTS:
+        uid = UUID(str(biz["business_uuid"]))
+        return f"/accounting/businesses/{uid}/reports/{resource}"
+    raise ValueError
 
 
-def _build_search_params(filters: dict | None) -> dict:
-    """Convert filter dict to FreshBooks search[key]=value format."""
-    if not filters:
-        return {}
-    params = {}
-    for key, value in filters.items():
-        if isinstance(value, list):
-            for v in value:
-                params.setdefault(f"search[{key}][]", []).append(str(v))
-        else:
-            params[f"search[{key}]"] = str(value)
-    return params
-
-
-async def accounting_list(
-    resource: str,
-    page: int = 1,
-    per_page: int = 25,
-    filters: dict | None = None,
-    includes: list[str] | None = None,
-    sort: str | None = None,
-) -> dict:
-    """List an accounting resource (invoices, clients, expenses, etc.)."""
-    account_id, _ = await get_ids()
-    url = f"{ACCOUNTING_BASE}/{account_id}/{resource}"
-    params: dict[str, Any] = {"page": page, "per_page": min(per_page, 100)}
-    params.update(_build_search_params(filters))
-    if includes:
-        for inc in includes:
-            params.setdefault("include[]", [])
-            if isinstance(params["include[]"], list):
-                params["include[]"].append(inc)
-    if sort:
-        params["sort"] = sort
-
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(url, headers=headers, params=params)
-        resp.raise_for_status()
-        return resp.json()["response"]["result"]
-
-
-async def accounting_get(resource: str, resource_id: int | str) -> dict:
-    """Get a single accounting resource."""
-    account_id, _ = await get_ids()
-    url = f"{ACCOUNTING_BASE}/{account_id}/{resource}/{resource_id}"
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(url, headers=headers)
-        resp.raise_for_status()
-        return resp.json()["response"]["result"]
-
-
-async def accounting_create(resource: str, wrapper_key: str, data: dict) -> dict:
-    """Create an accounting resource."""
-    account_id, _ = await get_ids()
-    url = f"{ACCOUNTING_BASE}/{account_id}/{resource}"
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.post(url, headers=headers, json={wrapper_key: data})
-        resp.raise_for_status()
-        return resp.json()["response"]["result"]
-
-
-async def accounting_update(resource: str, resource_id: int | str, wrapper_key: str, data: dict) -> dict:
-    """Update an accounting resource."""
-    account_id, _ = await get_ids()
-    url = f"{ACCOUNTING_BASE}/{account_id}/{resource}/{resource_id}"
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.put(url, headers=headers, json={wrapper_key: data})
-        resp.raise_for_status()
-        return resp.json()["response"]["result"]
-
-
-async def accounting_delete(resource: str, resource_id: int | str) -> bool:
-    """Hard-delete an accounting resource (invoices, estimates)."""
-    account_id, _ = await get_ids()
-    url = f"{ACCOUNTING_BASE}/{account_id}/{resource}/{resource_id}"
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.delete(url, headers=headers)
-        resp.raise_for_status()
-        return True
-
-
-async def accounting_soft_delete(resource: str, resource_id: int | str, wrapper_key: str) -> dict:
-    """Soft-delete (vis_state=1) an accounting resource (clients, expenses)."""
-    return await accounting_update(resource, resource_id, wrapper_key, {"vis_state": 1})
-
-
-async def projects_list(
-    resource: str,
-    page: int = 1,
-    per_page: int = 25,
-) -> dict:
-    """List a projects-type resource (projects, time_entries)."""
-    _, business_id = await get_ids()
-    url = f"{PROJECTS_BASE}/{business_id}/{resource}"
-    params = {"page": page, "per_page": min(per_page, 100)}
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(url, headers=headers, params=params)
-        resp.raise_for_status()
-        return resp.json()
-
-
-async def projects_get(resource: str, resource_id: int | str) -> dict:
-    """Get a single projects-type resource."""
-    _, business_id = await get_ids()
-    url = f"{PROJECTS_BASE}/{business_id}/{resource}/{resource_id}"
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(url, headers=headers)
-        resp.raise_for_status()
-        return resp.json()
-
-
-async def projects_create(resource: str, wrapper_key: str, data: dict) -> dict:
-    """Create a projects-type resource."""
-    _, business_id = await get_ids()
-    url = f"{PROJECTS_BASE}/{business_id}/{resource}"
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.post(url, headers=headers, json={wrapper_key: data})
-        resp.raise_for_status()
-        return resp.json()
-
-
-async def projects_update(resource: str, resource_id: int | str, wrapper_key: str, data: dict) -> dict:
-    """Update a projects-type resource."""
-    _, business_id = await get_ids()
-    url = f"{PROJECTS_BASE}/{business_id}/{resource}/{resource_id}"
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.put(url, headers=headers, json={wrapper_key: data})
-        resp.raise_for_status()
-        return resp.json()
-
-
-async def projects_delete(resource: str, resource_id: int | str) -> bool:
-    """Delete a projects-type resource."""
-    _, business_id = await get_ids()
-    url = f"{PROJECTS_BASE}/{business_id}/{resource}/{resource_id}"
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.delete(url, headers=headers)
-        resp.raise_for_status()
-        return True
-
-
-async def get_report(report_type: str, params: dict | None = None) -> dict:
-    """Fetch an accounting report."""
-    account_id, _ = await get_ids()
-    url = f"{ACCOUNTING_BASE}/{account_id}/reports/accounting/{report_type}"
-    headers = await _get_headers()
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(url, headers=headers, params=params or {})
-        resp.raise_for_status()
-        return resp.json()["response"]["result"]
+def read(resource, item_id=None, **params):
+    if not params.keys() <= FILTERS:
+        raise ValueError
+    record = session()
+    biz = record["business"]
+    url = ORIGIN + route(biz, resource, item_id)
+    headers = {"Authorization": "Bearer " + record["access_token"], "Accept": "application/json"}
+    with httpx.Client(timeout=15, trust_env=False, follow_redirects=False) as client:
+        with client.stream("GET", url, headers=headers, params=params) as response:
+            response.raise_for_status()
+            raw = bytearray()
+            for chunk in response.iter_bytes(65536):
+                raw.extend(chunk)
+                if len(raw) > 4_000_000:
+                    raise ValueError
+    obj = json.loads(raw)
+    if resource == "me":
+        selected = next(b for b in businesses(obj) if b["id"] == biz["id"]
+                        and b["account_id"] == biz["account_id"])
+        return {"business_name": selected["name"], "business_id": selected["id"],
+                "mode": "read-only"}
+    if resource in ACCOUNTING or resource in ACCOUNT_REPORTS:
+        return obj["response"]["result"]
+    return obj
